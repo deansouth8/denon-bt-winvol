@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report an issue with Bluetooth control, audio switching, wake recovery, or the installer
+labels: ["bug"]
+body:
+  - type: input
+    id: receiver
+    attributes:
+      label: Denon Receiver Model
+      placeholder: e.g., Denon AVR-S540BT
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Denon BT WinVol Version & Edition
+      placeholder: e.g., v1.0.0 (Setup.exe / Portable)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce. Include any lines from the Diagnostic Packet Shell if helpful.
+    validations:
+      required: true

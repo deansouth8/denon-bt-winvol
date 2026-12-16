@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>Denon BT WinVol</Product>
+    <Company>Denon BT WinVol Contributors</Company>
+    <Authors>deansouth8</Authors>
+    <Description>Native Windows 11 Bluetooth RFCOMM Volume &amp; Studio Control for Denon 500-Series AV Receivers (AVR-S540BT / S530BT)</Description>
+    <Copyright>Copyright (c) 2026 deansouth8 — MIT License</Copyright>
+    <RepositoryUrl>https://github.com/deansouth8/denon-bt-winvol</RepositoryUrl>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+</Project>

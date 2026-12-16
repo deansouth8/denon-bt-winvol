@@ -1,0 +1,32 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build solution
+        run: dotnet build DenonBTWinVol.sln -c Release
+
+      - name: Publish Portable build
+        run: .\scripts\build-release.ps1 -SkipInstaller
+
+      - name: Upload Portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DenonBTWinVol-win-Portable
+          path: dist/release/DenonBTWinVol-win-Portable.zip
