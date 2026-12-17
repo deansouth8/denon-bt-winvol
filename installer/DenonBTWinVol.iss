@@ -1,5 +1,5 @@
 #define MyAppName "Denon BT WinVol"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "deansouth8"
 #define MyAppURL "https://github.com/deansouth8/denon-bt-winvol"
 #define MyAppExeName "DenonBTWinVol.exe"
@@ -39,6 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "startup"; Description: "Start {#MyAppName} automatically for all Windows users at logon"; GroupDescription: "Windows Integration:"
 Name: "edidunlock"; Description: "Unlock 5.1 / 7.1 24-bit LPCM on all Denon HDMI GPU ports (recommended for AVR-S540BT)"; GroupDescription: "Denon 5.1 Audio:"
+Name: "edidguard"; Description: "Install silent background 5.1 EDID tamper guard (auto-repairs after GPU port swaps or NVIDIA updates)"; GroupDescription: "Denon 5.1 Audio:"
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Dirs]
@@ -58,6 +59,7 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--repair-edid --silent"; StatusMsg: "Configuring 5.1 / 7.1 24-bit LPCM EDID override on Denon HDMI ports..."; Flags: runhidden waituntilterminated; Tasks: edidunlock
+Filename: "schtasks.exe"; Parameters: "/Create /TN ""DenonBTWinVol-EdidGuard"" /RU SYSTEM /RL HIGHEST /SC MINUTE /MO 5 /TR ""\""{app}\{#MyAppExeName}\"" --check-and-repair-edid --silent"" /F"; StatusMsg: "Registering silent background 5.1 EDID tamper guard..."; Flags: runhidden waituntilterminated; Tasks: edidguard
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} now (starts quietly in the system tray)"; Flags: nowait postinstall skipifsilent
 
 [Code]
@@ -76,9 +78,12 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
     StopRunningInstances();
+    Exec('schtasks.exe', '/Delete /TN "DenonBTWinVol-EdidGuard" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
 end;

@@ -16,6 +16,7 @@ namespace DenonBTWinVol
         private CheckBox _chkWakeRestore;
         private CheckBox _chkQuickFlip;
         private CheckBox _chkMaintain51;
+        private CheckBox _chkAutoUpdates;
         private CheckBox _chkStartup;
         private ListBox _lstProfiles;
         private TextBox _txtProfName;
@@ -62,8 +63,8 @@ namespace DenonBTWinVol
                 });
             }
 
-            this.Text = "Denon BT WinVol — Settings";
-            this.Size = new Size(S(620), S(605));
+            this.Text = "Denon BT WinVol v" + AutoUpdater.GetCurrentVersion().ToString(3) + " — Settings";
+            this.Size = new Size(S(620), S(630));
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
             this.MinimizeBox = false;
@@ -174,6 +175,16 @@ namespace DenonBTWinVol
             };
             y += S(25);
 
+            _chkAutoUpdates = new CheckBox
+            {
+                Text = "Automatically check GitHub Releases for Denon BT WinVol updates",
+                Location = new Point(pad, y),
+                AutoSize = true,
+                Checked = _cfg.AutoCheckUpdates,
+                ForeColor = Color.FromArgb(238, 240, 244)
+            };
+            y += S(25);
+
             _chkStartup = new CheckBox
             {
                 Text = "Start Denon BT WinVol automatically with Windows",
@@ -182,7 +193,7 @@ namespace DenonBTWinVol
                 Checked = StartupManager.IsStartupEnabled(),
                 ForeColor = Color.FromArgb(238, 240, 244)
             };
-            this.Controls.AddRange(new Control[] { _chkWakeRestore, _chkQuickFlip, _chkMaintain51, _chkStartup });
+            this.Controls.AddRange(new Control[] { _chkWakeRestore, _chkQuickFlip, _chkMaintain51, _chkAutoUpdates, _chkStartup });
             y += S(34);
 
             // Section 3: Audio Output Profiles
@@ -448,6 +459,7 @@ namespace DenonBTWinVol
             _cfg.RestoreInputAfterDisplayWake = _chkWakeRestore.Checked;
             _cfg.QuickFlipAudioResync = _chkQuickFlip.Checked;
             _cfg.MaintainDenon51Audio = _chkMaintain51.Checked;
+            _cfg.AutoCheckUpdates = _chkAutoUpdates.Checked;
             _cfg.AudioProfiles = _workingProfiles;
             _cfg.Save();
 

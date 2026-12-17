@@ -45,6 +45,14 @@ namespace DenonBTWinVol
         private volatile bool _edidRepairNeeded = false;
         private long _lastEdidAlertTicks = 0;
         private ToolStripMenuItem _miAudioGuard;
+        private System.Windows.Forms.Timer _audioGuardTimer;
+
+        // GitHub Releases Auto-Updater state
+        private UpdateInfo _pendingUpdate = null;
+        private ToolStripMenuItem _miUpdate;
+        private System.Windows.Forms.Timer _updateCheckTimer;
+        private bool _lastBalloonWasUpdate = false;
+        private volatile bool _updateDownloadBusy = false;
 
         // Receiver-reported Tuner & USB/BT metadata over Bluetooth
         private volatile int _fmPreset = 20;
@@ -166,8 +174,25 @@ namespace DenonBTWinVol
             NativeMethods.ApplyWin11WindowStyle(h, false);
             RegisterDisplayPowerNotifications();
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+
+            _audioGuardTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
+            _audioGuardTimer.Tick += (s, e) => RunAudioHealthCheckAsync(0, "Periodic Guard");
+            _audioGuardTimer.Start();
+
+            _updateCheckTimer = new System.Windows.Forms.Timer { Interval = 12 * 60 * 60 * 1000 };
+            _updateCheckTimer.Tick += (s, e) => CheckForUpdatesInBackground(false);
+            _updateCheckTimer.Start();
+
             ConnectAsync();
             RunAudioHealthCheckAsync(2500, "Startup");
+            if (_config.AutoCheckUpdates)
+            {
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    Thread.Sleep(15000);
+                    if (!_stopRequested && !this.IsDisposed) CheckForUpdatesInBackground(false);
+                });
+            }
         }
 
         protected override void SetVisibleCore(bool value)
@@ -325,6 +350,7 @@ namespace DenonBTWinVol
             }
             try
             {
+                _lastBalloonWasUpdate = false;
                 _trayIcon.ShowBalloonTip(
                     7000,
                     "Denon BT WinVol — 5.1 Audio EDID Check",
@@ -332,6 +358,119 @@ namespace DenonBTWinVol
                     ToolTipIcon.Warning);
             }
             catch { }
+        }
+
+        private void CheckForUpdatesInBackground(bool userInitiated)
+        {
+            if (_updateDownloadBusy) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    var info = AutoUpdater.CheckForUpdateAsync().GetAwaiter().GetResult();
+                    if (info != null)
+                    {
+                        _pendingUpdate = info;
+                        AddLog("UPDATE", null, "New release available: " + info.TagName);
+                        UpdateTrayUpdateItem(info);
+
+                        if (userInitiated)
+                        {
+                            this.BeginInvoke(new Action(() => PromptAndInstallUpdate(info)));
+                        }
+                        else
+                        {
+                            ShowTrayUpdateBalloon(info);
+                        }
+                    }
+                    else if (userInitiated)
+                    {
+                        this.BeginInvoke(new Action(() =>
+                            MessageBox.Show(
+                                "You are already running the latest version of Denon BT WinVol (v" + AutoUpdater.GetCurrentVersion().ToString(3) + ").",
+                                "Denon BT WinVol — Up to Date",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information)));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AddLog("UPDATE", null, "Update check error: " + ex.Message);
+                }
+            });
+        }
+
+        private void UpdateTrayUpdateItem(UpdateInfo info)
+        {
+            if (this.IsDisposed) return;
+            if (this.InvokeRequired)
+            {
+                try { this.BeginInvoke(new Action(() => UpdateTrayUpdateItem(info))); } catch { }
+                return;
+            }
+            if (_miUpdate != null && info != null)
+            {
+                _miUpdate.Text = "⬆ Install Update (" + info.TagName + ")";
+                _miUpdate.ForeColor = Color.FromArgb(70, 230, 255);
+            }
+        }
+
+        private void ShowTrayUpdateBalloon(UpdateInfo info)
+        {
+            if (this.IsDisposed || _trayIcon == null || info == null) return;
+            if (this.InvokeRequired)
+            {
+                try { this.BeginInvoke(new Action(() => ShowTrayUpdateBalloon(info))); } catch { }
+                return;
+            }
+            try
+            {
+                _lastBalloonWasUpdate = true;
+                _trayIcon.ShowBalloonTip(
+                    7000,
+                    "Denon BT WinVol " + info.TagName + " Available",
+                    "Click here to download, verify, and install the latest release.",
+                    ToolTipIcon.Info);
+            }
+            catch { }
+        }
+
+        private void PromptAndInstallUpdate(UpdateInfo info)
+        {
+            if (info == null || _updateDownloadBusy) return;
+            DialogResult ans = MessageBox.Show(
+                string.Format(
+                    "Denon BT WinVol {0} is available (current: v{1}).\n\nDownload, verify SHA-256 checksum, and install now?\nYour settings and receiver configuration will be preserved.",
+                    info.TagName, AutoUpdater.GetCurrentVersion().ToString(3)),
+                "Denon BT WinVol — Update Available",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Information);
+
+            if (ans != DialogResult.Yes) return;
+
+            _updateDownloadBusy = true;
+            if (_miUpdate != null) _miUpdate.Text = "Downloading " + info.TagName + "...";
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    var res = AutoUpdater.DownloadAndLaunchInstallerAsync(info).GetAwaiter().GetResult();
+                    AddLog("UPDATE", null, res.message);
+                    if (!res.ok)
+                    {
+                        this.BeginInvoke(new Action(() =>
+                        {
+                            if (_miUpdate != null) _miUpdate.Text = "⬆ Install Update (" + info.TagName + ")";
+                            MessageBox.Show(res.message, "Denon BT WinVol — Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }));
+                    }
+                }
+                finally
+                {
+                    _updateDownloadBusy = false;
+                }
+            });
         }
 
         private void TriggerElevatedEdidRepair()
@@ -454,7 +593,14 @@ namespace DenonBTWinVol
 
             _trayIcon.BalloonTipClicked += (s, e) =>
             {
-                if (_edidRepairNeeded) TriggerElevatedEdidRepair();
+                if (_lastBalloonWasUpdate && _pendingUpdate != null)
+                {
+                    PromptAndInstallUpdate(_pendingUpdate);
+                }
+                else if (_edidRepairNeeded)
+                {
+                    TriggerElevatedEdidRepair();
+                }
             };
 
             _trayIcon.MouseClick += (s, e) =>
@@ -525,6 +671,18 @@ namespace DenonBTWinVol
             };
             _miAudioGuard.Click += (s, e) => TriggerElevatedEdidRepair();
 
+            _miUpdate = new ToolStripMenuItem(_pendingUpdate != null
+                ? "⬆ Install Update (" + _pendingUpdate.TagName + ")"
+                : "Check for Updates...")
+            {
+                ForeColor = _pendingUpdate != null ? Color.FromArgb(70, 230, 255) : Color.FromArgb(245, 245, 247)
+            };
+            _miUpdate.Click += (s, e) =>
+            {
+                if (_pendingUpdate != null) PromptAndInstallUpdate(_pendingUpdate);
+                else CheckForUpdatesInBackground(true);
+            };
+
             var miSettings = new ToolStripMenuItem("Settings...");
             miSettings.Click += (s, e) => OpenSettingsDialog();
 
@@ -536,6 +694,7 @@ namespace DenonBTWinVol
 
             _trayMenu.Items.Add(_miWakeRestore);
             _trayMenu.Items.Add(_miAudioGuard);
+            _trayMenu.Items.Add(_miUpdate);
             _trayMenu.Items.Add(miSettings);
             _trayMenu.Items.Add(miShell);
             _trayMenu.Items.Add(new ToolStripSeparator());
@@ -667,6 +826,18 @@ namespace DenonBTWinVol
             CancelPendingWakeRestore();
             UnregisterDisplayPowerNotifications();
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            if (_audioGuardTimer != null)
+            {
+                _audioGuardTimer.Stop();
+                _audioGuardTimer.Dispose();
+                _audioGuardTimer = null;
+            }
+            if (_updateCheckTimer != null)
+            {
+                _updateCheckTimer.Stop();
+                _updateCheckTimer.Dispose();
+                _updateCheckTimer = null;
+            }
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;

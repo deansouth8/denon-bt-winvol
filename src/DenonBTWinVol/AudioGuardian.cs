@@ -78,13 +78,25 @@ namespace DenonBTWinVol
             return maxLpcm;
         }
 
+        private static bool BytesEqual(byte[] a, byte[] b, int offsetB, int length)
+        {
+            if (a == null || b == null || a.Length != length || b.Length < offsetB + length) return false;
+            for (int i = 0; i < length; i++)
+            {
+                if (a[i] != b[offsetB + i]) return false;
+            }
+            return true;
+        }
+
         /// <summary>
-        /// Checks all HKLM\...\Enum\DISPLAY\DON005B\* ports (read-only, no admin required).
-        /// Returns any port instances whose live EDID only advertises 2ch LPCM AND lacks our 128-byte EDID_OVERRIDE blocks.
+        /// Checks all HKLM\...\Enum\DISPLAY\DON005B\* ports and linked Monitor Class keys (read-only, no admin required).
+        /// Returns any port instances whose EDID_OVERRIDE is missing OR tampered (does not match our embedded master 128-byte blocks)
+        /// when the raw EDID does not natively advertise >= 6ch LPCM.
         /// </summary>
         public static List<string> FindDenonPortsNeedingEdidOverride()
         {
             var missing = new List<string>();
+            byte[] master = LoadEmbeddedDenonEdid();
             try
             {
                 using (RegistryKey enumRoot = Registry.LocalMachine.OpenSubKey(DenonMonitorEnumSubKey, false))
@@ -93,37 +105,80 @@ namespace DenonBTWinVol
 
                     foreach (string instName in enumRoot.GetSubKeyNames())
                     {
-                        using (RegistryKey devParams = enumRoot.OpenSubKey(instName + @"\Device Parameters", false))
+                        using (RegistryKey instKey = enumRoot.OpenSubKey(instName, false))
                         {
-                            if (devParams == null) continue;
-
-                            bool hasValidOverride = false;
-                            using (RegistryKey ov = devParams.OpenSubKey("EDID_OVERRIDE", false))
+                            if (instKey == null) continue;
+                            using (RegistryKey devParams = instKey.OpenSubKey("Device Parameters", false))
                             {
-                                if (ov != null)
+                                if (devParams == null) continue;
+
+                                bool enumValid = false;
+                                using (RegistryKey ov = devParams.OpenSubKey("EDID_OVERRIDE", false))
                                 {
-                                    byte[] b0 = ov.GetValue("0") as byte[];
-                                    byte[] b1 = ov.GetValue("1") as byte[];
-                                    if (b0 != null && b0.Length == 128 && b1 != null && b1.Length == 128)
+                                    if (ov != null)
                                     {
-                                        hasValidOverride = true;
+                                        byte[] b0 = ov.GetValue("0") as byte[];
+                                        byte[] b1 = ov.GetValue("1") as byte[];
+                                        if (master != null)
+                                        {
+                                            enumValid = BytesEqual(b0, master, 0, 128) && BytesEqual(b1, master, 128, 128);
+                                        }
+                                        else
+                                        {
+                                            enumValid = b0 != null && b0.Length == 128 && b1 != null && b1.Length == 128;
+                                        }
                                     }
                                 }
+
+                                bool classValid = true;
+                                string drv = instKey.GetValue("Driver") as string;
+                                if (!string.IsNullOrWhiteSpace(drv))
+                                {
+                                    using (RegistryKey clsOv = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + drv + @"\EDID_OVERRIDE", false))
+                                    {
+                                        if (clsOv == null)
+                                        {
+                                            classValid = false;
+                                        }
+                                        else if (master != null)
+                                        {
+                                            byte[] c0 = clsOv.GetValue("0") as byte[];
+                                            byte[] c1 = clsOv.GetValue("1") as byte[];
+                                            classValid = BytesEqual(c0, master, 0, 128) && BytesEqual(c1, master, 128, 128);
+                                        }
+                                    }
+                                }
+
+                                if (enumValid && classValid) continue;
+
+                                // Check if raw EDID already natively supports >= 6ch LPCM
+                                byte[] rawEdid = devParams.GetValue("EDID") as byte[];
+                                if (GetMaxLpcmChannelsFromEdid(rawEdid) >= 6) continue;
+
+                                missing.Add(instName);
                             }
-
-                            if (hasValidOverride) continue;
-
-                            // Check if raw EDID already natively supports >= 6ch LPCM
-                            byte[] rawEdid = devParams.GetValue("EDID") as byte[];
-                            if (GetMaxLpcmChannelsFromEdid(rawEdid) >= 6) continue;
-
-                            missing.Add(instName);
                         }
                     }
                 }
             }
             catch { }
             return missing;
+        }
+
+        /// <summary>
+        /// Ultra-fast check-then-repair entrypoint for the silent SYSTEM Scheduled Task (`--check-and-repair-edid --silent`).
+        /// Exits immediately in milliseconds with zero screen flicker if all Denon GPU ports already match byte-for-byte.
+        /// Repairs automatically if any port is newly added, missing, or tampered.
+        /// </summary>
+        public static int RunElevatedCheckAndRepairIfNeeded(bool silent, out string reportText)
+        {
+            var needsRepair = FindDenonPortsNeedingEdidOverride();
+            if (needsRepair.Count == 0)
+            {
+                reportText = "All Denon (DON005B) GPU ports verified intact — no EDID repair needed.";
+                return 0;
+            }
+            return RunElevatedEdidRepair(silent, out reportText);
         }
 
         /// <summary>
