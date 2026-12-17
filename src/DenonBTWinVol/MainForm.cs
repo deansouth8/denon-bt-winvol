@@ -40,6 +40,12 @@ namespace DenonBTWinVol
         private volatile int _sourceBeforeDisplaySleep = -1;
         private int _wakeRestoreToken = 0;
 
+        // Self-Validating 5.1 Audio & EDID Guardian state
+        private int _audioCheckToken = 0;
+        private volatile bool _edidRepairNeeded = false;
+        private long _lastEdidAlertTicks = 0;
+        private ToolStripMenuItem _miAudioGuard;
+
         // Receiver-reported Tuner & USB/BT metadata over Bluetooth
         private volatile int _fmPreset = 20;
         private volatile int _fmFreqKhz = 98700;
@@ -151,6 +157,7 @@ namespace DenonBTWinVol
                     return;
                 }
                 UnregisterDisplayPowerNotifications();
+                SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 if (_trayIcon != null) _trayIcon.Visible = false;
                 Disconnect();
             };
@@ -158,7 +165,9 @@ namespace DenonBTWinVol
             IntPtr h = this.Handle;
             NativeMethods.ApplyWin11WindowStyle(h, false);
             RegisterDisplayPowerNotifications();
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             ConnectAsync();
+            RunAudioHealthCheckAsync(2500, "Startup");
         }
 
         protected override void SetVisibleCore(bool value)
@@ -236,7 +245,104 @@ namespace DenonBTWinVol
                 {
                     StartGentlePostWakeArcRestore(prevSrc);
                 }
+
+                RunAudioHealthCheckAsync(3000, "Display Wake");
             }
+        }
+
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            AddLog("DISPLAY", null, "Display/HDMI configuration change detected — scheduling 5.1 audio validation");
+            RunAudioHealthCheckAsync(2500, "Display/HDMI Change");
+        }
+
+        private void RunAudioHealthCheckAsync(int delayMs, string reason)
+        {
+            if (!_config.MaintainDenon51Audio) return;
+            int token = Interlocked.Increment(ref _audioCheckToken);
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (delayMs > 0) Thread.Sleep(delayMs);
+                if (_stopRequested || Volatile.Read(ref _audioCheckToken) != token) return;
+
+                string denonMatch = "DENON";
+                foreach (var p in _config.AudioProfiles)
+                {
+                    if (p.Configure51Lpcm && !string.IsNullOrWhiteSpace(p.WindowsAudioMatch))
+                    {
+                        denonMatch = p.WindowsAudioMatch;
+                        break;
+                    }
+                }
+
+                var res = AudioGuardian.ValidateAndAutoHeal(denonMatch);
+                AddLog("GUARD", null, string.Format("[{0}] {1}: {2}", reason, res.Status, res.Summary));
+
+                bool needsEdid = (res.Status == AudioGuardStatus.EdidRepairRequired);
+                _edidRepairNeeded = needsEdid;
+                UpdateAudioGuardTrayState(needsEdid);
+
+                if (needsEdid)
+                {
+                    long now = DateTime.UtcNow.Ticks;
+                    long elapsedSec = (now - Interlocked.Read(ref _lastEdidAlertTicks)) / TimeSpan.TicksPerSecond;
+                    if (elapsedSec > 1800) // At most once every 30 minutes
+                    {
+                        Interlocked.Exchange(ref _lastEdidAlertTicks, now);
+                        ShowTrayEdidBalloon(res.Summary);
+                    }
+                }
+            });
+        }
+
+        private void UpdateAudioGuardTrayState(bool needsRepair)
+        {
+            if (this.IsDisposed) return;
+            if (this.InvokeRequired)
+            {
+                try { this.BeginInvoke(new Action(() => UpdateAudioGuardTrayState(needsRepair))); } catch { }
+                return;
+            }
+            if (_miAudioGuard != null)
+            {
+                _miAudioGuard.Text = needsRepair
+                    ? "⚠ Repair 5.1 Audio EDID Needed (Admin)"
+                    : "Verify / Repair 5.1 Audio EDID (Admin)";
+                _miAudioGuard.ForeColor = needsRepair
+                    ? Color.FromArgb(255, 200, 80)
+                    : Color.FromArgb(245, 245, 247);
+            }
+        }
+
+        private void ShowTrayEdidBalloon(string detail)
+        {
+            if (this.IsDisposed || _trayIcon == null) return;
+            if (this.InvokeRequired)
+            {
+                try { this.BeginInvoke(new Action(() => ShowTrayEdidBalloon(detail))); } catch { }
+                return;
+            }
+            try
+            {
+                _trayIcon.ShowBalloonTip(
+                    7000,
+                    "Denon BT WinVol — 5.1 Audio EDID Check",
+                    detail + "\nClick here to unlock 5.1 24-bit LPCM on all GPU ports.",
+                    ToolTipIcon.Warning);
+            }
+            catch { }
+        }
+
+        private void TriggerElevatedEdidRepair()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                AddLog("GUARD", null, "Launching elevated 5.1 Audio EDID repair...");
+                bool ok = AudioGuardian.LaunchElevatedEdidRepair();
+                AddLog("GUARD", null, ok ? "Elevated EDID repair completed." : "Elevated EDID repair cancelled or failed.");
+                RunAudioHealthCheckAsync(1200, "Post-Repair");
+            });
         }
 
         private void CancelPendingWakeRestore()
@@ -346,6 +452,11 @@ namespace DenonBTWinVol
                 Visible = true
             };
 
+            _trayIcon.BalloonTipClicked += (s, e) =>
+            {
+                if (_edidRepairNeeded) TriggerElevatedEdidRepair();
+            };
+
             _trayIcon.MouseClick += (s, e) =>
             {
                 if (e.Button == MouseButtons.Left)
@@ -406,6 +517,14 @@ namespace DenonBTWinVol
                 _config.Save();
             };
 
+            _miAudioGuard = new ToolStripMenuItem(_edidRepairNeeded
+                ? "⚠ Repair 5.1 Audio EDID Needed (Admin)"
+                : "Verify / Repair 5.1 Audio EDID (Admin)")
+            {
+                ForeColor = _edidRepairNeeded ? Color.FromArgb(255, 200, 80) : Color.FromArgb(245, 245, 247)
+            };
+            _miAudioGuard.Click += (s, e) => TriggerElevatedEdidRepair();
+
             var miSettings = new ToolStripMenuItem("Settings...");
             miSettings.Click += (s, e) => OpenSettingsDialog();
 
@@ -416,6 +535,7 @@ namespace DenonBTWinVol
             miExit.Click += (s, e) => ExitApplication();
 
             _trayMenu.Items.Add(_miWakeRestore);
+            _trayMenu.Items.Add(_miAudioGuard);
             _trayMenu.Items.Add(miSettings);
             _trayMenu.Items.Add(miShell);
             _trayMenu.Items.Add(new ToolStripSeparator());
@@ -546,6 +666,7 @@ namespace DenonBTWinVol
             _realExitRequested = true;
             CancelPendingWakeRestore();
             UnregisterDisplayPowerNotifications();
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
@@ -1720,6 +1841,10 @@ namespace DenonBTWinVol
                             profile.Configure51Lpcm,
                             _config.QuickFlipAudioResync);
                         AddLog("AUDIO", null, res);
+                        if (profile.Configure51Lpcm)
+                        {
+                            RunAudioHealthCheckAsync(400, "Profile Switch");
+                        }
                     }
 
                     if (_connected)

@@ -21,6 +21,7 @@ namespace DenonBTWinVol
         public uint RfcommChannel { get; set; } = 2;
         public bool RestoreInputAfterDisplayWake { get; set; } = true;
         public bool QuickFlipAudioResync { get; set; } = true;
+        public bool MaintainDenon51Audio { get; set; } = true;
         public List<AudioProfileConfig> AudioProfiles { get; set; } = new List<AudioProfileConfig>();
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions

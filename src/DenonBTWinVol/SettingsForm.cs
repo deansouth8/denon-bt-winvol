@@ -15,6 +15,7 @@ namespace DenonBTWinVol
         private NumericUpDown _numChannel;
         private CheckBox _chkWakeRestore;
         private CheckBox _chkQuickFlip;
+        private CheckBox _chkMaintain51;
         private CheckBox _chkStartup;
         private ListBox _lstProfiles;
         private TextBox _txtProfName;
@@ -62,7 +63,7 @@ namespace DenonBTWinVol
             }
 
             this.Text = "Denon BT WinVol — Settings";
-            this.Size = new Size(S(620), S(570));
+            this.Size = new Size(S(620), S(605));
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
             this.MinimizeBox = false;
@@ -163,6 +164,16 @@ namespace DenonBTWinVol
             };
             y += S(25);
 
+            _chkMaintain51 = new CheckBox
+            {
+                Text = "Validate & maintain 5.1 24-bit 48 kHz LPCM on Denon (auto-heal & EDID check)",
+                Location = new Point(pad, y),
+                AutoSize = true,
+                Checked = _cfg.MaintainDenon51Audio,
+                ForeColor = Color.FromArgb(238, 240, 244)
+            };
+            y += S(25);
+
             _chkStartup = new CheckBox
             {
                 Text = "Start Denon BT WinVol automatically with Windows",
@@ -171,7 +182,7 @@ namespace DenonBTWinVol
                 Checked = StartupManager.IsStartupEnabled(),
                 ForeColor = Color.FromArgb(238, 240, 244)
             };
-            this.Controls.AddRange(new Control[] { _chkWakeRestore, _chkQuickFlip, _chkStartup });
+            this.Controls.AddRange(new Control[] { _chkWakeRestore, _chkQuickFlip, _chkMaintain51, _chkStartup });
             y += S(34);
 
             // Section 3: Audio Output Profiles
@@ -278,6 +289,10 @@ namespace DenonBTWinVol
             };
             this.Controls.Add(_lblConfigPath);
 
+            Button btnRepairEdid = MakeBtn("Repair 5.1 EDID (Admin)", pad, y, S(176), S(32));
+            btnRepairEdid.BackColor = Color.FromArgb(46, 56, 70);
+            btnRepairEdid.Click += (s, e) => AudioGuardian.LaunchElevatedEdidRepair();
+
             Button btnSave = MakeBtn("Save & Apply", S(390), y, S(112), S(32));
             btnSave.BackColor = Color.FromArgb(0, 120, 212);
             btnSave.Click += OnSaveClicked;
@@ -285,7 +300,9 @@ namespace DenonBTWinVol
             Button btnCancel = MakeBtn("Cancel", S(510), y, S(84), S(32));
             btnCancel.Click += (s, e) => { this.DialogResult = DialogResult.Cancel; this.Close(); };
 
-            this.Controls.AddRange(new Control[] { btnSave, btnCancel });
+            this.Controls.AddRange(new Control[] { btnRepairEdid, btnSave, btnCancel });
+            _lblConfigPath.Location = new Point(pad + S(184), y + S(7));
+            _lblConfigPath.Size = new Size(S(200), S(20));
         }
 
         private Label MakeSectionHeader(string text, int x, int y)
@@ -430,6 +447,7 @@ namespace DenonBTWinVol
             _cfg.RfcommChannel = (uint)_numChannel.Value;
             _cfg.RestoreInputAfterDisplayWake = _chkWakeRestore.Checked;
             _cfg.QuickFlipAudioResync = _chkQuickFlip.Checked;
+            _cfg.MaintainDenon51Audio = _chkMaintain51.Checked;
             _cfg.AudioProfiles = _workingProfiles;
             _cfg.Save();
 

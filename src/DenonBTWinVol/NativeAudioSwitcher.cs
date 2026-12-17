@@ -5,13 +5,47 @@ using System.Threading;
 
 namespace DenonBTWinVol
 {
+    public class AudioHealthReport
+    {
+        public bool DeviceFound { get; set; }
+        public string DeviceName { get; set; } = "";
+        public string DeviceId { get; set; } = "";
+        public bool IsDefaultEndpoint { get; set; }
+        public int Channels { get; set; }
+        public int ValidBits { get; set; }
+        public uint SampleRate { get; set; }
+        public uint ChannelMask { get; set; }
+        public uint FormFactor { get; set; }
+        public uint PhysicalSpeakers { get; set; }
+        public uint FullRangeSpeakers { get; set; }
+        public bool IsPcmSubFormat { get; set; }
+        public bool Supports51Exclusive { get; set; }
+        public bool SharedInitOk { get; set; }
+
+        public bool IsGolden51 =>
+            DeviceFound &&
+            Channels == 6 &&
+            ValidBits == 24 &&
+            SampleRate == 48000 &&
+            ChannelMask == NativeAudioSwitcher.SPEAKER_5POINT1_SURROUND &&
+            IsPcmSubFormat &&
+            FormFactor == NativeAudioSwitcher.FORMFACTOR_HDMI &&
+            PhysicalSpeakers == NativeAudioSwitcher.SPEAKER_5POINT1_SURROUND &&
+            FullRangeSpeakers == NativeAudioSwitcher.SPEAKER_5POINT1_SURROUND &&
+            SharedInitOk;
+    }
+
     /// <summary>
-    /// 100% Native C# Windows Core Audio endpoint switcher.
+    /// 100% Native C# Windows Core Audio endpoint switcher &amp; 5.1 24-bit 48 kHz LPCM health engine.
     /// Zero external PowerShell or script dependencies.
-    /// Supports 5.1 24-bit 48 kHz LPCM format locking and Quick-Flip audio stream resync.
     /// </summary>
     public static class NativeAudioSwitcher
     {
+        // Standard Windows 11 HDMI 5.1 Surround (FL, FR, FC, LFE, SL, SR) -> clean "6 channel, 24 bit, 48000 Hz (Studio Quality)"
+        public const uint SPEAKER_5POINT1_SURROUND = 0x60F;
+        // DigitalAudioDisplayDevice (HDMI) — keeps the Windows Sound "Configure" button enabled
+        public const uint FORMFACTOR_HDMI = 9;
+
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
         private class MMDeviceEnumeratorComObject { }
 
@@ -64,6 +98,17 @@ namespace DenonBTWinVol
             [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string pszDeviceName, int role);
         }
 
+        [Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioClient
+        {
+            [PreserveSig] int Initialize(int ShareMode, uint StreamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr AudioSessionGuid);
+            [PreserveSig] int GetBufferSize(out uint pNumBufferFrames);
+            [PreserveSig] int GetStreamLatency(out long phnsLatency);
+            [PreserveSig] int GetCurrentPadding(out uint pNumPaddingFrames);
+            [PreserveSig] int IsFormatSupported(int ShareMode, ref WAVEFORMATEXTENSIBLE pFormat, out IntPtr ppClosestMatch);
+            [PreserveSig] int GetMixFormat(out IntPtr ppDeviceFormat);
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         private struct PROPERTYKEY
         {
@@ -104,6 +149,12 @@ namespace DenonBTWinVol
             pid = 14
         };
 
+        private static readonly PROPERTYKEY PKEY_AudioEndpoint_FormFactor = new PROPERTYKEY
+        {
+            fmtid = new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"),
+            pid = 0
+        };
+
         private static readonly PROPERTYKEY PKEY_AudioEndpoint_PhysicalSpeakers = new PROPERTYKEY
         {
             fmtid = new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"),
@@ -113,10 +164,28 @@ namespace DenonBTWinVol
         private static readonly PROPERTYKEY PKEY_AudioEndpoint_FullRangeSpeakers = new PROPERTYKEY
         {
             fmtid = new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"),
-            pid = 0
+            pid = 6
         };
 
         private static readonly Guid KSDATAFORMAT_SUBTYPE_PCM = new Guid("00000001-0000-0010-8000-00aa00389b71");
+        private static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+
+        private static WAVEFORMATEXTENSIBLE BuildGolden51Format()
+        {
+            return new WAVEFORMATEXTENSIBLE
+            {
+                wFormatTag = 0xFFFE,
+                nChannels = 6,
+                nSamplesPerSec = 48000,
+                wBitsPerSample = 32,
+                nBlockAlign = 24,
+                nAvgBytesPerSec = 48000 * 24,
+                cbSize = 22,
+                wValidBitsPerSample = 24,
+                dwChannelMask = SPEAKER_5POINT1_SURROUND,
+                SubFormat = KSDATAFORMAT_SUBTYPE_PCM
+            };
+        }
 
         public static List<string> ListActivePlaybackDevices()
         {
@@ -135,14 +204,152 @@ namespace DenonBTWinVol
                     props.GetValue(ref pkName, out PROPVARIANT pv);
                     string name = pv.vt == 31 && pv.p != IntPtr.Zero ? Marshal.PtrToStringUni(pv.p) : null;
                     PropVariantClear(ref pv);
-                    if (!string.IsNullOrWhiteSpace(name))
-                    {
-                        names.Add(name);
-                    }
+                    if (!string.IsNullOrWhiteSpace(name)) names.Add(name);
                 }
             }
             catch { }
             return names;
+        }
+
+        public static AudioHealthReport InspectDeviceHealth(string match)
+        {
+            var report = new AudioHealthReport();
+            if (string.IsNullOrWhiteSpace(match)) return report;
+
+            try
+            {
+                var enumObj = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                var policy = (IPolicyConfig)new PolicyConfigClientComObject();
+
+                string defId = "";
+                try
+                {
+                    enumObj.GetDefaultAudioEndpoint(0, 0, out IMMDevice defDev);
+                    if (defDev != null) defDev.GetId(out defId);
+                }
+                catch { }
+
+                enumObj.EnumAudioEndpoints(0, 1, out IMMDeviceCollection col);
+                col.GetCount(out uint count);
+
+                var pkName = PKEY_Device_FriendlyName;
+                for (uint i = 0; i < count; i++)
+                {
+                    col.Item(i, out IMMDevice dev);
+                    dev.GetId(out string id);
+                    dev.OpenPropertyStore(0, out IPropertyStore props);
+                    props.GetValue(ref pkName, out PROPVARIANT pv);
+                    string name = pv.vt == 31 && pv.p != IntPtr.Zero ? Marshal.PtrToStringUni(pv.p) : "?";
+                    PropVariantClear(ref pv);
+
+                    if (name.IndexOf(match, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                    report.DeviceFound = true;
+                    report.DeviceName = name;
+                    report.DeviceId = id;
+                    report.IsDefaultEndpoint = string.Equals(id, defId, StringComparison.OrdinalIgnoreCase);
+
+                    if (policy.GetDeviceFormat(id, 0, out IntPtr pFmt) == 0 && pFmt != IntPtr.Zero)
+                    {
+                        var w = Marshal.PtrToStructure<WAVEFORMATEXTENSIBLE>(pFmt);
+                        report.Channels = w.nChannels;
+                        report.ValidBits = w.wValidBitsPerSample;
+                        report.SampleRate = w.nSamplesPerSec;
+                        report.ChannelMask = w.dwChannelMask;
+                        report.IsPcmSubFormat = w.SubFormat == KSDATAFORMAT_SUBTYPE_PCM;
+                        Marshal.FreeCoTaskMem(pFmt);
+                    }
+
+                    var pkForm = PKEY_AudioEndpoint_FormFactor;
+                    var pkPhys = PKEY_AudioEndpoint_PhysicalSpeakers;
+                    var pkFull = PKEY_AudioEndpoint_FullRangeSpeakers;
+                    policy.GetPropertyValue(id, 0, ref pkForm, out PROPVARIANT pvForm);
+                    policy.GetPropertyValue(id, 0, ref pkPhys, out PROPVARIANT pvPhys);
+                    policy.GetPropertyValue(id, 0, ref pkFull, out PROPVARIANT pvFull);
+                    report.FormFactor = (uint)(pvForm.p.ToInt64() & 0xFFFFFFFF);
+                    report.PhysicalSpeakers = (uint)(pvPhys.p.ToInt64() & 0xFFFFFFFF);
+                    report.FullRangeSpeakers = (uint)(pvFull.p.ToInt64() & 0xFFFFFFFF);
+
+                    Guid iid = IID_IAudioClient;
+                    dev.Activate(ref iid, 23, IntPtr.Zero, out object acObj);
+                    if (acObj is IAudioClient ac)
+                    {
+                        var fmt51 = BuildGolden51Format();
+                        int hrEx = ac.IsFormatSupported(1, ref fmt51, out IntPtr closest);
+                        if (closest != IntPtr.Zero) Marshal.FreeCoTaskMem(closest);
+                        report.Supports51Exclusive = (hrEx == 0);
+
+                        if (ac.GetMixFormat(out IntPtr pMix) == 0 && pMix != IntPtr.Zero)
+                        {
+                            int hrInit = ac.Initialize(0, 0, 1000000, 0, pMix, IntPtr.Zero);
+                            report.SharedInitOk = (hrInit == 0);
+                            Marshal.FreeCoTaskMem(pMix);
+                        }
+                    }
+
+                    break;
+                }
+            }
+            catch { }
+
+            return report;
+        }
+
+        private static int ApplyGolden51PropertiesAndFormat(IPolicyConfig policy, string deviceId)
+        {
+            var pkForm = PKEY_AudioEndpoint_FormFactor;
+            var pkPhys = PKEY_AudioEndpoint_PhysicalSpeakers;
+            var pkFull = PKEY_AudioEndpoint_FullRangeSpeakers;
+
+            // Keep FormFactor = 9 (HDMI) so Windows Sound "Configure" button always stays enabled
+            var pvForm = new PROPVARIANT { vt = 19, p = (IntPtr)FORMFACTOR_HDMI };
+            var pvMask = new PROPVARIANT { vt = 19, p = (IntPtr)SPEAKER_5POINT1_SURROUND };
+
+            policy.SetPropertyValue(deviceId, 0, ref pkForm, ref pvForm);
+            policy.SetPropertyValue(deviceId, 0, ref pkPhys, ref pvMask);
+            policy.SetPropertyValue(deviceId, 0, ref pkFull, ref pvMask);
+
+            var fmt = BuildGolden51Format();
+            return policy.SetDeviceFormat(deviceId, ref fmt, IntPtr.Zero);
+        }
+
+        /// <summary>
+        /// Silently re-applies the golden 5.1 24-bit 48 kHz (0x60F) format + FormFactor=9 without changing default endpoint.
+        /// </summary>
+        public static bool EnsureGolden51Format(string match, out int hrFormat, out string message)
+        {
+            hrFormat = -1;
+            message = "Device not found";
+            try
+            {
+                var enumObj = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                var policy = (IPolicyConfig)new PolicyConfigClientComObject();
+                enumObj.EnumAudioEndpoints(0, 1, out IMMDeviceCollection col);
+                col.GetCount(out uint count);
+
+                var pkName = PKEY_Device_FriendlyName;
+                for (uint i = 0; i < count; i++)
+                {
+                    col.Item(i, out IMMDevice dev);
+                    dev.GetId(out string id);
+                    dev.OpenPropertyStore(0, out IPropertyStore props);
+                    props.GetValue(ref pkName, out PROPVARIANT pv);
+                    string name = pv.vt == 31 && pv.p != IntPtr.Zero ? Marshal.PtrToStringUni(pv.p) : "?";
+                    PropVariantClear(ref pv);
+
+                    if (name.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        hrFormat = ApplyGolden51PropertiesAndFormat(policy, id);
+                        message = string.Format("Healed {0} -> 5.1 (0x60F) 24-bit 48kHz Studio Quality (hr=0x{1:X})", name, hrFormat);
+                        return hrFormat == 0;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                message = "Heal error: " + ex.Message;
+            }
+            return false;
         }
 
         public static string SwitchTo(string match, bool configure51, bool quickFlipResync = true)
@@ -189,30 +396,11 @@ namespace DenonBTWinVol
                     return string.Format("Audio device matching '{0}' not found/active", match);
                 }
 
-                // 1. Pre-format 5.1 24-bit 48kHz LPCM BEFORE switching default endpoint
+                // 1. Pre-format 5.1 24-bit 48kHz (0x60F Studio Quality) + FormFactor=9 BEFORE switching
                 int hrFormat = 0;
                 if (configure51)
                 {
-                    var pkPhys = PKEY_AudioEndpoint_PhysicalSpeakers;
-                    var pkFull = PKEY_AudioEndpoint_FullRangeSpeakers;
-                    var pvMask = new PROPVARIANT { vt = 19, p = (IntPtr)0x3F };
-                    policy.SetPropertyValue(targetId, 0, ref pkPhys, ref pvMask);
-                    policy.SetPropertyValue(targetId, 0, ref pkFull, ref pvMask);
-
-                    var fmt = new WAVEFORMATEXTENSIBLE
-                    {
-                        wFormatTag = 0xFFFE,
-                        nChannels = 6,
-                        nSamplesPerSec = 48000,
-                        wBitsPerSample = 32,
-                        nBlockAlign = 24,
-                        nAvgBytesPerSec = 48000 * 24,
-                        cbSize = 22,
-                        wValidBitsPerSample = 24,
-                        dwChannelMask = 0x3F,
-                        SubFormat = KSDATAFORMAT_SUBTYPE_PCM
-                    };
-                    hrFormat = policy.SetDeviceFormat(targetId, ref fmt, IntPtr.Zero);
+                    hrFormat = ApplyGolden51PropertiesAndFormat(policy, targetId);
                 }
 
                 // 2. Quick-Flip Re-Sync Pulse (40ms): forces active streams (browsers/media players) to re-latch cleanly
@@ -231,7 +419,7 @@ namespace DenonBTWinVol
 
                 if (configure51)
                 {
-                    return string.Format("Default Audio -> {0} (5.1 24-bit 48kHz LPCM, hr=0x{1:X})", targetName, hrFormat);
+                    return string.Format("Default Audio -> {0} (5.1 24-bit 48kHz Studio Quality, hr=0x{1:X})", targetName, hrFormat);
                 }
                 return string.Format("Default Audio -> {0}", targetName);
             }

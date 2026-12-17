@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\denon-bt-winvol.ico" LogicalName="DenonBTWinVol.Assets.denon-bt-winvol.ico" />
+    <EmbeddedResource Include="Assets\Denon_AVR-S540BT_FullAudio.bin" LogicalName="DenonBTWinVol.Assets.Denon_AVR-S540BT_FullAudio.bin" />
   </ItemGroup>
 
 </Project>

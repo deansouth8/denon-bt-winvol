@@ -1,5 +1,5 @@
 #define MyAppName "Denon BT WinVol"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "deansouth8"
 #define MyAppURL "https://github.com/deansouth8/denon-bt-winvol"
 #define MyAppExeName "DenonBTWinVol.exe"
@@ -38,6 +38,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "startup"; Description: "Start {#MyAppName} automatically for all Windows users at logon"; GroupDescription: "Windows Integration:"
+Name: "edidunlock"; Description: "Unlock 5.1 / 7.1 24-bit LPCM on all Denon HDMI GPU ports (recommended for AVR-S540BT)"; GroupDescription: "Denon 5.1 Audio:"
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Dirs]
@@ -56,6 +57,7 @@ Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFil
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DenonBTWinVol"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--repair-edid --silent"; StatusMsg: "Configuring 5.1 / 7.1 24-bit LPCM EDID override on Denon HDMI ports..."; Flags: runhidden waituntilterminated; Tasks: edidunlock
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} now (starts quietly in the system tray)"; Flags: nowait postinstall skipifsilent
 
 [Code]
